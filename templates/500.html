@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}500 — Server Error{% endblock %}
+{% block breadcrumb %}<span class="text-gray-700 font-medium">500 Server Error</span>{% endblock %}
+{% block content %}
+<div class="flex flex-col items-center justify-center min-h-[60vh] text-center">
+  <p class="text-8xl font-black text-gray-200">500</p>
+  <h1 class="text-2xl font-bold text-gray-700 mt-4">Something went wrong</h1>
+  <p class="text-gray-400 mt-2 mb-6">An internal error occurred. Please try again later.</p>
+  <a href="{{ url_for('experts_list') }}"
+     class="px-5 py-2.5 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors">
+    ← Back to Experts
+  </a>
+</div>
+{% endblock %}
