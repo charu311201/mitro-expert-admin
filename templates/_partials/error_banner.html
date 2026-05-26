@@ -1,0 +1,20 @@
+{# Inline error banner shown when a Mongo query fails. #}
+{% if load_error %}
+<div class="rounded-xl border border-red-200 bg-red-50 px-5 py-4 mb-5 flex items-start gap-3"
+     role="alert" aria-live="polite">
+  <svg class="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2"
+       viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round"
+          d="M12 9v2m0 4h.01M4.93 19h14.14a2 2 0 001.74-3l-7.07-12a2 2 0 00-3.48 0l-7.07 12a2 2 0 001.74 3z"/>
+  </svg>
+  <div class="flex-1">
+    <p class="text-sm font-semibold text-red-800">Couldn't load this section</p>
+    <p class="text-xs text-red-600 mt-0.5">{{ load_error }}</p>
+  </div>
+  <button type="button"
+          onclick="window.location.reload()"
+          class="text-xs font-medium text-red-700 hover:text-red-900 underline">
+    Retry
+  </button>
+</div>
+{% endif %}

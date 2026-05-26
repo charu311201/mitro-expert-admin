@@ -21,9 +21,65 @@
     }
     .star-filled { color: #f59e0b; }
     .star-empty  { color: #d1d5db; }
+
+    /* Sidebar nav active highlight */
+    .nav-link {
+      position: relative;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .nav-link.is-active {
+      background-color: #4f46e5;
+      color: #ffffff;
+      box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.6);
+    }
+    .nav-link.is-active::before {
+      content: "";
+      position: absolute;
+      left: -12px;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background-color: #818cf8;
+    }
+    .nav-link .nav-count {
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .nav-link.is-active .nav-count {
+      background-color: rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+    }
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* Top progress bar shown while a new tab is loading */
+    #page-loader {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, #4f46e5, #818cf8, #4f46e5);
+      background-size: 200% 100%;
+      transform: scaleX(0);
+      transform-origin: left center;
+      transition: transform 0.25s ease;
+      z-index: 100;
+      animation: loader-shimmer 1.2s linear infinite;
+    }
+    #page-loader.active { transform: scaleX(1); }
+    @keyframes loader-shimmer {
+      0%   { background-position: 0% 0; }
+      100% { background-position: -200% 0; }
+    }
   </style>
 </head>
 <body class="bg-gray-50 h-full flex">
+
+  <!-- Top page-transition progress bar (loading state when switching tabs) -->
+  <div id="page-loader" aria-hidden="true"></div>
 
   <!-- ═══ SIDEBAR ════════════════════════════════════════════════════════════ -->
   <aside class="w-60 bg-slate-900 text-white flex flex-col min-h-screen fixed left-0 top-0 z-20 shadow-xl">
@@ -38,28 +94,69 @@
         </div>
         <div>
           <h1 class="text-sm font-bold text-white leading-none">Mito Admin</h1>
-          <p class="text-xs text-slate-400 mt-0.5">Expert Management</p>
+          <p class="text-xs text-slate-400 mt-0.5">Expert Onboarding</p>
         </div>
       </div>
     </div>
 
-    <!-- Nav -->
-    <nav class="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
-      <p class="px-3 py-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">Main</p>
+    {# ── Sidebar tabs ─────────────────────────────────────────────────────── #}
+    {%- set nav_items = [
+      {
+        'endpoint':  'applications_list',
+        'matches':   ['applications_list'],
+        'label':     'Application Review',
+        'sublabel':  'Applicants awaiting review',
+        'count':     nav_counts.applications if nav_counts is defined else None,
+        'icon_path': 'M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z'
+      },
+      {
+        'endpoint':  'onboarding_list',
+        'matches':   ['onboarding_list'],
+        'label':     'Onboarding',
+        'sublabel':  'In-progress experts',
+        'count':     nav_counts.onboarding if nav_counts is defined else None,
+        'icon_path': 'M13 10V3L4 14h7v7l9-11h-7z'
+      },
+      {
+        'endpoint':  'experts_list',
+        'matches':   ['experts_list', 'expert_detail'],
+        'label':     'Expert Directory',
+        'sublabel':  'Live, verified experts',
+        'count':     nav_counts.directory if nav_counts is defined else None,
+        'icon_path': 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z'
+      }
+    ] -%}
 
-      <a href="{{ url_for('experts_list') }}"
-         class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors
-                {% if request.endpoint in ('experts_list', 'expert_detail') %}
-                  bg-indigo-600 text-white
-                {% else %}
-                  text-slate-300 hover:bg-slate-800 hover:text-white
-                {% endif %}">
-        <svg class="w-4.5 h-4.5 flex-shrink-0 w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>
-        </svg>
-        All Experts
-      </a>
+    <!-- Nav -->
+    <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+      <p class="px-3 py-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">Admin Sections</p>
+
+      {% for item in nav_items %}
+        {% set is_active = request.endpoint in item.matches %}
+        <a href="{{ url_for(item.endpoint) }}"
+           data-nav-link
+           class="nav-link flex items-start gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
+                  {% if is_active %}is-active{% else %}text-slate-300 hover:bg-slate-800 hover:text-white{% endif %}">
+          <svg class="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2"
+               viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="{{ item.icon_path }}"/>
+          </svg>
+          <span class="flex-1 min-w-0">
+            <span class="block leading-tight">{{ item.label }}</span>
+            <span class="block text-[11px] mt-0.5 leading-tight
+                         {% if is_active %}text-indigo-100/80{% else %}text-slate-500{% endif %}">
+              {{ item.sublabel }}
+            </span>
+          </span>
+          {% if item.count is not none %}
+            <span class="nav-count flex-shrink-0 inline-flex items-center justify-center min-w-[1.5rem] h-5 px-1.5
+                         rounded-full text-[11px] font-semibold
+                         {% if is_active %}{% else %}bg-slate-800 text-slate-300{% endif %}">
+              {{ item.count }}
+            </span>
+          {% endif %}
+        </a>
+      {% endfor %}
     </nav>
 
     <!-- Footer -->
@@ -99,6 +196,27 @@
     </main>
 
   </div><!-- /main -->
+
+  <script>
+    // Show top progress bar when navigating between sidebar tabs.
+    // Gives users a clear "loading" indicator while the next view loads.
+    (function () {
+      var loader = document.getElementById('page-loader');
+      if (!loader) return;
+
+      document.querySelectorAll('a[data-nav-link]').forEach(function (link) {
+        link.addEventListener('click', function (e) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          if (link.classList.contains('is-active')) return;
+          loader.classList.add('active');
+        });
+      });
+
+      window.addEventListener('pageshow', function () {
+        loader.classList.remove('active');
+      });
+    })();
+  </script>
 
   {% block scripts %}{% endblock %}
 </body>
