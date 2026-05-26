@@ -4,8 +4,19 @@ import hmac
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import Flask, render_template, request, redirect, url_for, abort, session, flash
+from flask import (
+    Flask,
+    render_template,
+    request,
+    redirect,
+    url_for,
+    abort,
+    session,
+    flash,
+    jsonify,
+)
 from pymongo import MongoClient, DESCENDING
+from pymongo.errors import PyMongoError
 from bson import ObjectId
 from bson.errors import InvalidId
 from dotenv import load_dotenv
@@ -197,70 +208,82 @@ def _safe_oid(value):
         return None
 
 
-# ── Routes ───────────────────────────────────────────────────────────────────
+# ── Section filter specs ─────────────────────────────────────────────────────
+#
+# The admin app is split into three lifecycle stages. Each stage maps to a
+# MongoDB filter over the `experts` collection so the same listing pipeline
+# can power all three sections.
+#
+#   1. APPLICATIONS – applicants currently being reviewed (Verification stage,
+#      not yet verified) plus any whose previous application was rejected.
+#   2. ONBOARDING   – approved (IsVerified=True) but still finishing setup
+#      (OnboardingStageId still at 100, i.e. not yet Completed).
+#   3. DIRECTORY    – fully onboarded experts (Completed = 200, plus Banned
+#      = 400 which are former experts that still belong in the catalog).
+# ----------------------------------------------------------------------------
 
-@app.route("/login", methods=["GET", "POST"])
-def login():
-    if session.get("admin_logged_in"):
-        return redirect(url_for("experts_list"))
-    error = None
-    if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        # Use constant-time comparison to prevent timing attacks
-        username_ok = hmac.compare_digest(username, ADMIN_USERNAME)
-        password_ok = hmac.compare_digest(password, ADMIN_PASSWORD)
-        if username_ok and password_ok:
-            session["admin_logged_in"] = True
-            session.permanent = False
-            next_url = request.args.get("next") or url_for("experts_list")
-            # Safety: only allow relative redirects
-            if not next_url.startswith("/"):
-                next_url = url_for("experts_list")
-            return redirect(next_url)
-        error = "Invalid username or password."
-    return render_template("login.html", error=error)
-
-
-@app.route("/logout")
-def logout():
-    session.clear()
-    return redirect(url_for("login"))
-
-
-@app.route("/")
-def index():
-    return redirect(url_for("experts_list"))
+SECTION_FILTERS = {
+    "applications": {
+        "$or": [
+            {"OnboardingStageId": 100, "IsVerified": {"$ne": True}},
+            {"OnboardingStageId": 300},
+        ],
+    },
+    "onboarding": {
+        "OnboardingStageId": 100,
+        "IsVerified": True,
+    },
+    "directory": {
+        "OnboardingStageId": {"$in": [200, 400]},
+    },
+}
 
 
-@app.route("/experts")
-@login_required
-def experts_list():
-    page = max(1, request.args.get("page", 1, type=int))
-    per_page = 25
-    search = request.args.get("q", "").strip()
-    status_filter = request.args.get("status", "")
+_EXPERT_PROJECTION = {
+    "_id": 1,
+    "UserId": 1,
+    "WalletId": 1,
+    "OnboardingStageId": 1,
+    "IsVerified": 1,
+    "VerifiedAt": 1,
+    "IsBlocked": 1,
+    "IsActive": 1,
+    "IsOnline": 1,
+    "IsBusyOnCall": 1,
+    "AverageRating": 1,
+    "RatingCount": 1,
+    "CallStats": 1,
+    "SortingScore": 1,
+    "Introduction": 1,
+    "OnboardingRejectionCount": 1,
+    "CreatedAt": 1,
+    "LastSeenAt": 1,
+    "user._id": 1,
+    "user.FirstName": 1,
+    "user.LastName": 1,
+    "user.DisplayName": 1,
+    "user.EmailId": 1,
+    "user.PhoneNumber": 1,
+    "user.Dialcode": 1,
+    "user.Username": 1,
+    "user.IsActive": 1,
+    "user.CreatedAt": 1,
+    "wallet._id": 1,
+    "wallet.Balance": 1,
+    "wallet.CoinBalance": 1,
+    "wallet.TotalEarningAmount": 1,
+    "wallet.TotalPayoutAmount": 1,
+    "wallet.ThisMonthEarningAmount": 1,
+    "wallet.IsPayoutEnabled": 1,
+    "wallet.IsPayoutAccountLinked": 1,
+}
 
-    # ── Stats (always unfiltered) ────────────────────────────────────────────
-    base_match = _not_deleted()
-    stats = {
-        "total": db.experts.count_documents(base_match),
-        "verified": db.experts.count_documents({**base_match, "IsVerified": True}),
-        "blocked": db.experts.count_documents({**base_match, "IsBlocked": True}),
-        "online": db.experts.count_documents({**base_match, "IsOnline": True}),
-    }
-    avg_rating_agg = list(
-        db.experts.aggregate(
-            [
-                {"$match": {**base_match, "AverageRating": {"$gt": 0}}},
-                {"$group": {"_id": None, "avg": {"$avg": "$AverageRating"}}},
-            ]
-        )
-    )
-    stats["avg_rating"] = round(avg_rating_agg[0]["avg"], 1) if avg_rating_agg else 0.0
 
-    # ── Build pipeline ───────────────────────────────────────────────────────
-    expert_match = dict(base_match)
+def _expert_listing_pipeline(section_match, search, status_filter):
+    """Build the shared aggregation pipeline that joins user + wallet onto
+    each expert document. Returns a list of pipeline stages."""
+    expert_match = {**_not_deleted(), **section_match}
+
     if status_filter == "blocked":
         expert_match["IsBlocked"] = True
     elif status_filter == "active":
@@ -272,6 +295,10 @@ def experts_list():
         expert_match["IsVerified"] = {"$ne": True}
     elif status_filter == "online":
         expert_match["IsOnline"] = True
+    elif status_filter == "rejected":
+        expert_match["OnboardingStageId"] = 300
+    elif status_filter == "banned":
+        expert_match["OnboardingStageId"] = 400
 
     pipeline = [
         {"$match": expert_match},
@@ -311,65 +338,294 @@ def experts_list():
             }
         )
 
-    # Count total matching
-    count_result = list(db.experts.aggregate(pipeline + [{"$count": "n"}]))
-    total = count_result[0]["n"] if count_result else 0
-    total_pages = max(1, math.ceil(total / per_page))
-    page = min(page, total_pages)
+    return pipeline
 
-    # Sort + paginate
-    pipeline += [
-        {"$sort": {"CreatedAt": DESCENDING}},
-        {"$skip": (page - 1) * per_page},
-        {"$limit": per_page},
-        {
-            "$project": {
-                "_id": 1,
-                "UserId": 1,
-                "WalletId": 1,
-                "OnboardingStageId": 1,
-                "IsVerified": 1,
-                "IsBlocked": 1,
-                "IsActive": 1,
-                "IsOnline": 1,
-                "IsBusyOnCall": 1,
-                "AverageRating": 1,
-                "RatingCount": 1,
-                "CallStats": 1,
-                "SortingScore": 1,
-                "CreatedAt": 1,
-                "LastSeenAt": 1,
-                "user._id": 1,
-                "user.FirstName": 1,
-                "user.LastName": 1,
-                "user.DisplayName": 1,
-                "user.EmailId": 1,
-                "user.PhoneNumber": 1,
-                "user.Dialcode": 1,
-                "user.Username": 1,
-                "user.IsActive": 1,
-                "user.CreatedAt": 1,
-                "wallet.Balance": 1,
-                "wallet.CoinBalance": 1,
-                "wallet.TotalEarningAmount": 1,
-                "wallet.TotalPayoutAmount": 1,
-                "wallet.ThisMonthEarningAmount": 1,
-            }
-        },
-    ]
 
-    experts = list(db.experts.aggregate(pipeline))
+def _fetch_expert_list(section, page=1, per_page=25, search="", status_filter=""):
+    """Fetch a paginated expert list for a given lifecycle section.
+
+    Returns a dict with keys: experts, total, page, total_pages, per_page,
+    error (None on success, string message on failure).
+    """
+    section_match = SECTION_FILTERS.get(section, {})
+    page = max(1, page or 1)
+
+    try:
+        base_pipeline = _expert_listing_pipeline(
+            section_match, search, status_filter
+        )
+
+        count_result = list(
+            db.experts.aggregate(base_pipeline + [{"$count": "n"}])
+        )
+        total = count_result[0]["n"] if count_result else 0
+        total_pages = max(1, math.ceil(total / per_page))
+        page = min(page, total_pages)
+
+        paged_pipeline = base_pipeline + [
+            {"$sort": {"CreatedAt": DESCENDING}},
+            {"$skip": (page - 1) * per_page},
+            {"$limit": per_page},
+            {"$project": _EXPERT_PROJECTION},
+        ]
+        experts = list(db.experts.aggregate(paged_pipeline))
+
+        return {
+            "experts": experts,
+            "total": total,
+            "page": page,
+            "total_pages": total_pages,
+            "per_page": per_page,
+            "error": None,
+        }
+    except PyMongoError as exc:
+        app.logger.warning("Mongo query failed for section=%s: %s", section, exc)
+        return {
+            "experts": [],
+            "total": 0,
+            "page": 1,
+            "total_pages": 1,
+            "per_page": per_page,
+            "error": "Could not load data from the database. Please try again.",
+        }
+
+
+def _compute_nav_counts():
+    """Return per-section sidebar counts. Falls back to None on Mongo errors
+    so the nav still renders without numbers."""
+    try:
+        return {
+            "applications": db.experts.count_documents(
+                {**_not_deleted(), **SECTION_FILTERS["applications"]}
+            ),
+            "onboarding": db.experts.count_documents(
+                {**_not_deleted(), **SECTION_FILTERS["onboarding"]}
+            ),
+            "directory": db.experts.count_documents(
+                {**_not_deleted(), **SECTION_FILTERS["directory"]}
+            ),
+        }
+    except PyMongoError as exc:
+        app.logger.warning("Nav-count query failed: %s", exc)
+        return {"applications": None, "onboarding": None, "directory": None}
+
+
+@app.context_processor
+def inject_nav_counts():
+    """Expose sidebar badge counts to every authenticated template render."""
+    if not session.get("admin_logged_in"):
+        return {}
+    return {"nav_counts": _compute_nav_counts()}
+
+
+# ── Routes ───────────────────────────────────────────────────────────────────
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if session.get("admin_logged_in"):
+        return redirect(url_for("applications_list"))
+    error = None
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        # Use constant-time comparison to prevent timing attacks
+        username_ok = hmac.compare_digest(username, ADMIN_USERNAME)
+        password_ok = hmac.compare_digest(password, ADMIN_PASSWORD)
+        if username_ok and password_ok:
+            session["admin_logged_in"] = True
+            session.permanent = False
+            next_url = request.args.get("next") or url_for("applications_list")
+            # Safety: only allow relative redirects
+            if not next_url.startswith("/"):
+                next_url = url_for("applications_list")
+            return redirect(next_url)
+        error = "Invalid username or password."
+    return render_template("login.html", error=error)
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/")
+def index():
+    return redirect(url_for("applications_list"))
+
+
+# ── Section views ────────────────────────────────────────────────────────────
+
+@app.route("/applications")
+@login_required
+def applications_list():
+    """Application Review — applicants awaiting an admin decision."""
+    page = request.args.get("page", 1, type=int)
+    search = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "")
+
+    result = _fetch_expert_list(
+        section="applications",
+        page=page,
+        per_page=25,
+        search=search,
+        status_filter=status_filter,
+    )
+
+    return render_template(
+        "applications/list.html",
+        section="applications",
+        experts=result["experts"],
+        page=result["page"],
+        total_pages=result["total_pages"],
+        total=result["total"],
+        per_page=result["per_page"],
+        search=search,
+        status_filter=status_filter,
+        load_error=result["error"],
+    )
+
+
+@app.route("/onboarding")
+@login_required
+def onboarding_list():
+    """Onboarding — verified experts still completing setup."""
+    page = request.args.get("page", 1, type=int)
+    search = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "")
+
+    result = _fetch_expert_list(
+        section="onboarding",
+        page=page,
+        per_page=25,
+        search=search,
+        status_filter=status_filter,
+    )
+
+    return render_template(
+        "onboarding/list.html",
+        section="onboarding",
+        experts=result["experts"],
+        page=result["page"],
+        total_pages=result["total_pages"],
+        total=result["total"],
+        per_page=result["per_page"],
+        search=search,
+        status_filter=status_filter,
+        load_error=result["error"],
+    )
+
+
+@app.route("/experts")
+@login_required
+def experts_list():
+    """Expert Directory — fully onboarded experts (Completed + Banned)."""
+    page = request.args.get("page", 1, type=int)
+    search = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "")
+
+    result = _fetch_expert_list(
+        section="directory",
+        page=page,
+        per_page=25,
+        search=search,
+        status_filter=status_filter,
+    )
+
+    # ── Directory-only stats (Completed + Banned) ────────────────────────────
+    stats = {"total": 0, "verified": 0, "blocked": 0, "online": 0, "avg_rating": 0.0}
+    if not result["error"]:
+        try:
+            dir_match = {**_not_deleted(), **SECTION_FILTERS["directory"]}
+            stats["total"] = db.experts.count_documents(dir_match)
+            stats["verified"] = db.experts.count_documents(
+                {**dir_match, "IsVerified": True}
+            )
+            stats["blocked"] = db.experts.count_documents(
+                {**dir_match, "IsBlocked": True}
+            )
+            stats["online"] = db.experts.count_documents(
+                {**dir_match, "IsOnline": True}
+            )
+            avg_rating_agg = list(
+                db.experts.aggregate(
+                    [
+                        {"$match": {**dir_match, "AverageRating": {"$gt": 0}}},
+                        {"$group": {"_id": None, "avg": {"$avg": "$AverageRating"}}},
+                    ]
+                )
+            )
+            stats["avg_rating"] = (
+                round(avg_rating_agg[0]["avg"], 1) if avg_rating_agg else 0.0
+            )
+        except PyMongoError as exc:
+            app.logger.warning("Directory stats query failed: %s", exc)
 
     return render_template(
         "experts/list.html",
-        experts=experts,
-        page=page,
-        total_pages=total_pages,
-        total=total,
+        section="directory",
+        experts=result["experts"],
+        page=result["page"],
+        total_pages=result["total_pages"],
+        total=result["total"],
+        per_page=result["per_page"],
         search=search,
         status_filter=status_filter,
-        per_page=per_page,
         stats=stats,
+        load_error=result["error"],
+    )
+
+
+# ── JSON API ─────────────────────────────────────────────────────────────────
+#
+# Exposes the same data as the HTML views, but as JSON. Useful for refresh
+# buttons or future SPA integrations. Returns a uniform envelope:
+#   { data: [...], total, page, total_pages, per_page, error }
+# ----------------------------------------------------------------------------
+
+def _serialise_expert(doc):
+    """Convert ObjectIds and datetimes in an expert doc to JSON-safe types."""
+    def cast(value):
+        if isinstance(value, ObjectId):
+            return str(value)
+        if isinstance(value, datetime):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return {k: cast(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [cast(v) for v in value]
+        return value
+
+    return {k: cast(v) for k, v in doc.items()}
+
+
+@app.route("/api/<section>")
+@login_required
+def api_section(section):
+    if section not in SECTION_FILTERS:
+        return jsonify({"error": "Unknown section"}), 404
+
+    page = request.args.get("page", 1, type=int)
+    search = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "")
+
+    result = _fetch_expert_list(
+        section=section,
+        page=page,
+        per_page=request.args.get("per_page", 25, type=int),
+        search=search,
+        status_filter=status_filter,
+    )
+
+    return jsonify(
+        {
+            "data": [_serialise_expert(e) for e in result["experts"]],
+            "total": result["total"],
+            "page": result["page"],
+            "total_pages": result["total_pages"],
+            "per_page": result["per_page"],
+            "error": result["error"],
+        }
     )
 
 

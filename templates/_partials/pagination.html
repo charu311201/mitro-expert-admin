@@ -1,0 +1,39 @@
+{# Reusable pagination strip. Caller must provide a `route_endpoint` variable. #}
+{% if total_pages > 1 %}
+<div class="px-5 py-4 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+  <p class="text-sm text-gray-500">
+    Showing
+    <span class="font-medium text-gray-700">{{ ((page-1)*per_page)+1 }}</span>
+    –
+    <span class="font-medium text-gray-700">{{ [page*per_page, total]|min }}</span>
+    of
+    <span class="font-medium text-gray-700">{{ total }}</span>
+  </p>
+  <div class="flex items-center gap-1">
+    {% if page > 1 %}
+    <a href="{{ url_for(route_endpoint, page=page-1, q=search, status=status_filter) }}"
+       class="px-3 py-1.5 text-sm rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 transition-colors">
+      ← Prev
+    </a>
+    {% endif %}
+
+    {% for p in range([1, page-2]|max, [total_pages+1, page+3]|min) %}
+      {% if p == page %}
+      <span class="px-3 py-1.5 text-sm rounded-lg bg-indigo-600 text-white font-medium">{{ p }}</span>
+      {% else %}
+      <a href="{{ url_for(route_endpoint, page=p, q=search, status=status_filter) }}"
+         class="px-3 py-1.5 text-sm rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 transition-colors">
+        {{ p }}
+      </a>
+      {% endif %}
+    {% endfor %}
+
+    {% if page < total_pages %}
+    <a href="{{ url_for(route_endpoint, page=page+1, q=search, status=status_filter) }}"
+       class="px-3 py-1.5 text-sm rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 transition-colors">
+      Next →
+    </a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
